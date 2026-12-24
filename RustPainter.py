@@ -1,21 +1,21 @@
 # -*- coding: utf-8 -*-
 """
-Rust Painter - рисует картинки на табличках в Rust.
+Rust Painter - paints pictures on signs in the game Rust.
 
-Как работает: программа только двигает мышку и кликает (как будто это делаешь ты).
-В файлы игры и в её память она НЕ лезет.
+How it works: the program only moves the mouse and clicks (as if you did it yourself).
+It does NOT touch the game's files or its memory.
 
-Почему быстро:
-  * фон заливается одним сплошным движением змейкой (мышь не отпускается);
-  * каждый цвет рисуется длинными мазками: мазок может проходить по местам,
-    которые потом всё равно закрасятся другим цветом, поэтому точек почти нет;
-  * для каждого цвета выбирается, чем выгоднее мазать - строками или столбцами;
-  * порядок цветов подбирается так, чтобы мазков было меньше всего.
+Why it is fast:
+  * the background is filled in one continuous snake-like motion (the button stays down);
+  * every color is painted in long strokes: a stroke may run across places that
+    will be covered by another color later anyway, so there are hardly any single dots;
+  * for every color the program checks what is cheaper - painting by rows or by columns;
+  * the order of colors is chosen so that the painting takes as little time as possible.
 
-Управление:
-  F9  - запомнить точку при настройке / начать рисование
-  F8  - пауза / дальше (резко дёрнуть мышку - тоже пауза)
-  F10 - стоп
+Controls:
+  F9  - remember a point during setup / start painting
+  F8  - pause / continue (jerking the mouse also pauses)
+  F10 - stop
 """
 import json
 import math
@@ -27,26 +27,307 @@ import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+IS_WIN = sys.platform == "win32"
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+SETTINGS_FILE = os.path.join(APP_DIR, "rust_painter_settings.json")
+PROGRESS_FILE = os.path.join(APP_DIR, "rust_painter_progress.json")
+
+# --------------------------------------------------------------------------
+#  Interface texts. Both languages must have the same keys and placeholders.
+# --------------------------------------------------------------------------
+STRINGS = {
+    "en": {
+        "title": "Rust Painter - sign painting",
+        "no_pillow": "The Pillow library is not installed.\n"
+                     "Run the program with start.bat - it installs everything it needs.",
+        "windows_only": "This program works only on Windows.",
+        # 1. picture
+        "sec_picture": "1. Picture",
+        "btn_open": "Open picture…",
+        "btn_crop": "Crop…",
+        "btn_rotate": "Rotate",
+        "no_file": "none selected",
+        "dlg_open": "Choose a picture",
+        "ft_pictures": "Pictures",
+        "ft_all": "All files",
+        "open_failed": "Could not open the picture:\n{error}",
+        "open_first": "Open a picture first.",
+        # crop window
+        "crop_title": "Crop picture",
+        "crop_hint": "Hold the left mouse button and select the part you want to paint.",
+        "crop_hint_ratio": "Hold the left mouse button and select the part you want to paint.\n"
+                           "The frame keeps the shape of the sign.",
+        "crop_ok": "Crop",
+        "crop_all": "Whole picture",
+        "cancel": "Cancel",
+        # 2. sign and palette
+        "sec_place": "2. Sign and palette position",
+        "pal_cols": "Palette: columns",
+        "pal_rows": "rows",
+        "btn_setup": "Set up (with F9)",
+        "cal_none": "Not set up yet.",
+        "cal_loaded": "Setup loaded from last time. If the sign has a different size, set it up again.",
+        "cal_intro": "Open the sign in Rust. Point the mouse and press F9 at each place in turn:\n"
+                     "1) {p1}\n2) {p2}\n3) {p3}\n4) {p4}\n"
+                     "You will hear a beep after each point. F10 - cancel.",
+        "cal_1": "TOP LEFT corner of the painting area",
+        "cal_2": "BOTTOM RIGHT corner of the painting area",
+        "cal_3": "center of the FIRST palette cell (top left color)",
+        "cal_4": "center of the LAST palette cell (bottom right color)",
+        "cal_wait": "Waiting for F9: {point}",
+        "cal_next": "Saved. Next: {point} → F9",
+        "cal_small": "The sign came out too small. Set it up again.",
+        "cal_shot_failed": "Could not capture the screen: {error}",
+        "cal_flat": "The palette colors are almost identical - the screenshot probably failed. "
+                    "Switch Rust to borderless window mode and set it up again.",
+        "cal_check": "Check the palette!",
+        "cal_done": "Done! Above are the colors the program found in the palette. "
+                    "If they look like the palette in the game, everything is right.",
+        "cal_ready": "The sign and the palette are set up.",
+        "cal_resume": "Set up. Press “Resume” and the painting continues where it stopped.",
+        # 3. settings
+        "sec_settings": "3. Settings",
+        "width": "Width (dots):",
+        "grid": "→ grid {w} × {h} dots",
+        "grid_max": "→ grid {w} × {h} dots  (maximum for this sign)",
+        "delay": "Delay (ms):",
+        "delay_hint": "lower = faster; raise it if dots go missing",
+        "max_colors": "Max. colors:",
+        "max_colors_hint": "0 = all; fewer colors = faster",
+        "background": "Background:",
+        "bg_fill": "fill in one motion",
+        "bg_skip": "do not paint (sign already filled)",
+        "opt_lines": "Paint in strokes (much faster)",
+        "opt_clean": "Remove single dots (faster, slightly simpler picture)",
+        "opt_dither": "Smooth colors (dithering) - nicer for photos, but slower",
+        "opt_contain": "Do not crop the picture (fit it in whole)",
+        "opt_auto": "Set up the brush in Rust for me (square, size, spacing, opacity)",
+        "brush_size": "Brush size:",
+        "brush_small": "too small, gaps! Needs {size:.2f} (enter 0)",
+        "brush_auto": "0 = auto (now {size:.2f})",
+        "canvas": "Canvas (auto):",
+        # preview
+        "sec_preview": "Preview",
+        "preview_raw": "This is just the picture. Set up the sign to see how it will look when painted.",
+        "calculating": "Calculating…",
+        "info": "Colors: {colors},  strokes: {strokes},  about {time}.",
+        "info_skip_bg": "{info}\nThe background is not painted - first fill the sign with color "
+                        "no. {number} (row {row}, column {col}).",
+        "sec": "{s} s",
+        "min_sec": "{m} min {s:02d} s",
+        # start
+        "btn_test": "Brush test",
+        "btn_paint": "▶ Paint",
+        "btn_resume": "Resume",
+        "hotkeys": "F9 - start / save point      F8 - pause (or jerk the mouse)      F10 - stop",
+        "st_start": "Open a picture and set up the sign.",
+        "setup_first": "Set up the sign and the palette first (step 2).",
+        "arm_test": "Switch to Rust, pick any color in the game and press F9. "
+                    "I will paint a row of dots and a line in the top left corner.",
+        "arm_paint": "Switch to Rust (with the sign open) and press F9 to start. "
+                     "Pause - F8 or jerk the mouse, stop - F10.",
+        "sign_bigger": "The sign on the screen looks bigger than the marked area. Press “Set up (with F9)” "
+                       "and mark it again. If this is intended, press F9 once more.",
+        "canceled": "Canceled.",
+        # progress
+        "unfinished_info": "Unfinished painting: {percent}% done. Open the same sign and press “Resume”. "
+                           "Opening another picture starts a new painting.",
+        "unfinished": "There is an unfinished painting. “Resume” → F9 in Rust.",
+        "st_measuring": "Measuring the canvas… (F8 - pause, F10 - stop)",
+        "st_brush": "Setting up the brush… (F8 - pause, F10 - stop)",
+        "st_painting": "Painting… (F8 - pause, F10 - stop)",
+        "st_progress": "Painting… {percent}%, ≈ {time} left  (F8 - pause, F10 - stop)",
+        "st_repairing": "Repainting missed dots… {percent}%  (F8 - pause, F10 - stop)",
+        "st_paused": "{reason} Continue - F8 in Rust. Stop - F10.",
+        "paused": "Paused.",
+        "paused_mouse": "Paused: you moved the mouse.",
+        "stopped": "Stopped (F10). You can press “Resume”.",
+        "done_test": "Done! The test is finished.",
+        "done": "Done! The picture is painted.",
+        "done_repaired": "Done! The picture is painted and missed dots are filled in.",
+        "repair_stopped": "The picture is painted; you stopped the repair of missed dots.",
+        "error": "Error: {error}",
+        # in-game brush panel
+        "no_sliders": "Could not find the brush sliders on the screen. Open the sign in Rust and set up the "
+                      "palette again (step 2). Or set the brush yourself and untick “Set up the brush in Rust for me”.",
+        "no_square": "Could not select the square brush. Set the brush yourself and untick "
+                     "“Set up the brush in Rust for me”.",
+        "no_value": "Could not set the {name}: {value:.2f} is needed. Set the brush yourself and untick "
+                    "“Set up the brush in Rust for me”.",
+        "name_size": "size",
+        "name_spacing": "spacing",
+        "name_opacity": "opacity",
+    },
+    "ru": {
+        "title": "Rust Painter - рисование на табличках",
+        "no_pillow": "Не установлена библиотека Pillow.\n"
+                     "Запусти программу через файл start.bat - он поставит всё сам.",
+        "windows_only": "Эта программа работает только на Windows.",
+        # 1. picture
+        "sec_picture": "1. Картинка",
+        "btn_open": "Открыть картинку…",
+        "btn_crop": "Обрезать…",
+        "btn_rotate": "Повернуть",
+        "no_file": "не выбрана",
+        "dlg_open": "Выбери картинку",
+        "ft_pictures": "Картинки",
+        "ft_all": "Все файлы",
+        "open_failed": "Не получилось открыть картинку:\n{error}",
+        "open_first": "Сначала открой картинку.",
+        # crop window
+        "crop_title": "Обрезать картинку",
+        "crop_hint": "Зажми левую кнопку мыши и выдели кусок, который хочешь нарисовать.",
+        "crop_hint_ratio": "Зажми левую кнопку мыши и выдели кусок, который хочешь нарисовать.\n"
+                           "Рамка сама держит форму таблички.",
+        "crop_ok": "Обрезать",
+        "crop_all": "Вся картинка",
+        "cancel": "Отмена",
+        # 2. sign and palette
+        "sec_place": "2. Где табличка и палитра",
+        "pal_cols": "Палитра: столбцов",
+        "pal_rows": "строк",
+        "btn_setup": "Настроить (кнопкой F9)",
+        "cal_none": "Ещё не настроено.",
+        "cal_loaded": "Настройка загружена с прошлого раза. Если табличка другого размера - настрой заново.",
+        "cal_intro": "Открой табличку в Rust. Наводи мышку и жми F9 по очереди:\n"
+                     "1) {p1}\n2) {p2}\n3) {p3}\n4) {p4}\n"
+                     "После каждой точки будет писк. F10 - отмена.",
+        "cal_1": "ЛЕВЫЙ ВЕРХНИЙ угол области рисования",
+        "cal_2": "ПРАВЫЙ НИЖНИЙ угол области рисования",
+        "cal_3": "центр ПЕРВОЙ клетки палитры (левый верхний цвет)",
+        "cal_4": "центр ПОСЛЕДНЕЙ клетки палитры (правый нижний цвет)",
+        "cal_wait": "Жду F9: {point}",
+        "cal_next": "Запомнил. Теперь: {point} → F9",
+        "cal_small": "Табличка получилась слишком маленькой. Настрой ещё раз.",
+        "cal_shot_failed": "Не получилось снять экран: {error}",
+        "cal_flat": "Цвета палитры почти одинаковые - похоже, снимок экрана не удался. "
+                    "Переключи Rust в режим «окно без рамки» и настрой заново.",
+        "cal_check": "Проверь палитру!",
+        "cal_done": "Готово! Сверху - цвета, которые программа увидела в палитре. "
+                    "Если они похожи на палитру в игре - всё правильно.",
+        "cal_ready": "Табличка и палитра настроены.",
+        "cal_resume": "Настроено. Можно нажать «Продолжить», картина продолжится с того же места.",
+        # 3. settings
+        "sec_settings": "3. Настройки",
+        "width": "Ширина (точек):",
+        "grid": "→ сетка {w} × {h} точек",
+        "grid_max": "→ сетка {w} × {h} точек  (больше тут нельзя)",
+        "delay": "Задержка (мс):",
+        "delay_hint": "меньше = быстрее; если точки пропадают - увеличь",
+        "max_colors": "Цветов не больше:",
+        "max_colors_hint": "0 = все; меньше цветов = быстрее",
+        "background": "Фон:",
+        "bg_fill": "залить одним движением",
+        "bg_skip": "не рисовать (табличка уже закрашена)",
+        "opt_lines": "Рисовать мазками (намного быстрее)",
+        "opt_clean": "Убрать одиночные точки (быстрее, чуть проще картинка)",
+        "opt_dither": "Сглаживание цветов (дизеринг) - красивее для фото, но дольше",
+        "opt_contain": "Не обрезать картинку (вписать целиком)",
+        "opt_auto": "Сам настраивать кисть в Rust (квадрат, размер, интервал, прозрачность)",
+        "brush_size": "Размер кисти:",
+        "brush_small": "мало, будут щели! Нужно {size:.2f} (впиши 0)",
+        "brush_auto": "0 = сам (сейчас {size:.2f})",
+        "canvas": "Холст (измерю сам):",
+        # preview
+        "sec_preview": "Как получится",
+        "preview_raw": "Это просто картинка. Настрой табличку - и тут будет видно, как она получится.",
+        "calculating": "Считаю…",
+        "info": "Цветов: {colors},  мазков: {strokes},  примерно {time}.",
+        "info_skip_bg": "{info}\nФон не рисую - сначала закрась табличку цветом "
+                        "№{number} (строка {row}, столбец {col}).",
+        "sec": "{s} сек",
+        "min_sec": "{m} мин {s:02d} сек",
+        # start
+        "btn_test": "Проба кисти",
+        "btn_paint": "▶ Рисовать",
+        "btn_resume": "Продолжить",
+        "hotkeys": "F9 - старт / запомнить точку      F8 - пауза (или дёрни мышку)      F10 - стоп",
+        "st_start": "Открой картинку и настрой табличку.",
+        "setup_first": "Сначала настрой табличку и палитру (шаг 2).",
+        "arm_test": "Переключись в Rust, выбери в игре любой цвет и нажми F9. "
+                    "Нарисую ряд точек и линию в левом верхнем углу.",
+        "arm_paint": "Переключись в Rust (табличка открыта) и нажми F9 - начну. "
+                     "Пауза - F8 или дёрни мышку, стоп - F10.",
+        "sign_bigger": "Похоже, табличка на экране больше, чем отмечено. Нажми «Настроить (кнопкой F9)» "
+                       "и отметь её заново. Если так и задумано - нажми F9 ещё раз.",
+        "canceled": "Отменено.",
+        # progress
+        "unfinished_info": "Недорисованная картина: готово {percent}%. Открой ту же табличку и нажми "
+                           "«Продолжить». Если откроешь другую картинку, начнётся новая.",
+        "unfinished": "Есть недорисованная картина. «Продолжить» → F9 в Rust.",
+        "st_measuring": "Измеряю холст… (F8 - пауза, F10 - стоп)",
+        "st_brush": "Настраиваю кисть… (F8 - пауза, F10 - стоп)",
+        "st_painting": "Рисую… (F8 - пауза, F10 - стоп)",
+        "st_progress": "Рисую… {percent}%, осталось ≈ {time}  (F8 - пауза, F10 - стоп)",
+        "st_repairing": "Дорисовываю пропуски… {percent}%  (F8 - пауза, F10 - стоп)",
+        "st_paused": "{reason} Дальше - F8 в Rust. Стоп - F10.",
+        "paused": "Пауза.",
+        "paused_mouse": "Пауза: ты сдвинул мышку.",
+        "stopped": "Остановлено (F10). Можно нажать «Продолжить».",
+        "done_test": "Готово! Проба закончена.",
+        "done": "Готово! Картина нарисована.",
+        "done_repaired": "Готово! Картина нарисована, пропуски дорисованы.",
+        "repair_stopped": "Картина нарисована, дорисовку пропусков ты остановил.",
+        "error": "Ошибка: {error}",
+        # in-game brush panel
+        "no_sliders": "Не нашёл на экране ползунки кисти. Открой табличку в Rust и настрой палитру заново "
+                      "(шаг 2). Или выставь кисть сам и сними галочку «Сам настраивать кисть».",
+        "no_square": "Не получилось выбрать квадратную кисть. Выставь кисть сам и сними "
+                     "галочку «Сам настраивать кисть».",
+        "no_value": "Не получилось поставить {name}: нужно {value:.2f}. Выставь кисть сам и сними "
+                    "галочку «Сам настраивать кисть».",
+        "name_size": "размер",
+        "name_spacing": "интервал",
+        "name_opacity": "прозрачность",
+    },
+}
+DEFAULT_LANG = "en"
+LANG = DEFAULT_LANG
+
+
+class Text:
+    """A message for the user. It stores a key and is translated only when shown,
+    so the program logic never depends on the language of the interface."""
+    __slots__ = ("key", "args")
+
+    def __init__(self, key, **args):
+        self.key, self.args = key, args
+
+    def __str__(self):
+        return STRINGS[LANG][self.key].format(**self.args)
+
+
+def read_settings():
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def use_language(lang):
+    """Selects the interface language; anything unknown means the default one."""
+    global LANG
+    LANG = lang if lang in tuple(STRINGS) else DEFAULT_LANG
+    return LANG
+
+
 try:
     from PIL import Image, ImageGrab, ImageOps, ImageTk
 except ImportError:
     _r = tk.Tk()
     _r.withdraw()
-    messagebox.showerror("Rust Painter",
-                         "Не установлена библиотека Pillow.\n"
-                         "Запусти программу через файл start.bat - он поставит всё сам.")
+    use_language(read_settings().get("lang"))
+    messagebox.showerror("Rust Painter", str(Text("no_pillow")))
     sys.exit(1)
 
+
 def abs_coord(p, size):
-    """Пиксель -> координата Windows 0..65535. Округляем вверх: тогда Windows
-    переводит её ровно в тот же пиксель, а не в соседний."""
+    """Pixel -> Windows coordinate 0..65535. Rounded up: this way Windows maps it
+    back to exactly the same pixel and not to its neighbor."""
     return min(65535, max(0, -(-p * 65536 // max(1, size))))
 
-
-IS_WIN = sys.platform == "win32"
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-SETTINGS_FILE = os.path.join(APP_DIR, "rust_painter_settings.json")
-PROGRESS_FILE = os.path.join(APP_DIR, "rust_painter_progress.json")
 
 _RES = getattr(Image, "Resampling", Image)
 LANCZOS = _RES.LANCZOS
@@ -58,20 +339,20 @@ DITHER_OFF = _DIT.NONE
 VK_F8 = 0x77
 VK_F9 = 0x78
 VK_F10 = 0x79
-CHUNK = 8            # на сколько точек за раз двигаем мышь, когда тянем мазок (минимум)
-CHUNK_PX = 55        # то же в пикселях экрана: на мелкой сетке за раз проходим больше точек
-BIG_BRUSH = 12       # фон заливаем кистью в столько точек картинки
-MOVE_TOLERANCE = 40  # если мышь сдвинули дальше этого (в пикселях) - стоп
-MAX_COLORS = 250     # больше цветов в одной картинке не бывает нужно
+CHUNK = 8            # how many cells the mouse moves per step while dragging a stroke (minimum)
+CHUNK_PX = 55        # the same in screen pixels: on a fine grid one step covers more cells
+BIG_BRUSH = 12       # the background is filled with a brush this many picture cells wide
+MOVE_TOLERANCE = 40  # if the mouse was moved further than this (in pixels) - pause
+MAX_COLORS = 250     # one picture never needs more colors than this
 
 # --------------------------------------------------------------------------
-#  Мышь и клавиши (только Windows)
+#  Mouse and keys (Windows only)
 # --------------------------------------------------------------------------
 if IS_WIN:
     import ctypes
     from ctypes import wintypes
 
-    # Чтобы координаты были точными при масштабе экрана 125%, 150% и т.д.
+    # Keeps coordinates exact when the display scale is 125%, 150% etc.
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
@@ -80,7 +361,7 @@ if IS_WIN:
         except Exception:
             pass
 
-    # Без этого Windows округляет паузы вверх (25 мс превращаются в 31)
+    # Without this Windows rounds sleeps up (25 ms become 31)
     try:
         ctypes.windll.winmm.timeBeginPeriod(1)
     except Exception:
@@ -112,7 +393,7 @@ if IS_WIN:
         user32.SetCursorPos(int(x), int(y))
 
     class KEYINPUT(ctypes.Structure):
-        # хвост нужен, чтобы размер совпал с INPUT (там место под мышь)
+        # the tail makes the size match INPUT (which has room for the mouse part)
         _fields_ = [("type", wintypes.DWORD), ("wVk", ctypes.c_size_t),
                     ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t),
                     ("pad", ctypes.c_ubyte * 8)]
@@ -120,7 +401,7 @@ if IS_WIN:
     def _key(vk, scan, flags):
         inp = KEYINPUT()
         inp.type = 1
-        inp.wVk = vk | (scan << 16) | (flags << 32)   # wVk, wScan, dwFlags подряд
+        inp.wVk = vk | (scan << 16) | (flags << 32)   # wVk, wScan, dwFlags in a row
         user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
     def select_all():
@@ -133,7 +414,7 @@ if IS_WIN:
         _key(0x11, 0x1D, 2)
 
     def type_text(text):
-        """Печатает символы напрямую: раскладка клавиатуры не важна."""
+        """Types characters directly: the keyboard layout does not matter."""
         for ch in text:
             _key(0, ord(ch), 4)
             time.sleep(0.02)
@@ -187,10 +468,10 @@ else:
 
 
 # --------------------------------------------------------------------------
-#  Обработка картинки
+#  Image processing
 # --------------------------------------------------------------------------
 def prepare_image(src, w, h, contain):
-    """Подгоняет картинку под сетку w x h точек."""
+    """Fits the picture into a grid of w x h cells."""
     if contain:
         k = min(w / src.width, h / src.height)
         nw, nh = max(1, round(src.width * k)), max(1, round(src.height * k))
@@ -202,7 +483,7 @@ def prepare_image(src, w, h, contain):
 
 
 def _quantize_to(rgb, colors, dither):
-    """Переводит RGB-картинку в индексы списка colors."""
+    """Converts an RGB picture into indexes of the colors list."""
     flat = []
     for c in colors:
         flat += [int(c[0]), int(c[1]), int(c[2])]
@@ -220,9 +501,9 @@ def _yuv(c):
 
 
 def _match_colors(rgb, colors):
-    """Ближайший цвет палитры для каждой точки. Чужой оттенок штрафуется втрое
-    сильнее яркости: в палитре Rust мало серых, и без этого тёмно-серые места
-    становятся пёстрыми (зелёными, бордовыми)."""
+    """Nearest palette color for every cell. A wrong hue is penalized three times as
+    much as a wrong brightness: the Rust palette has few grays, and without this dark
+    gray areas turn into a patchwork of green and maroon."""
     pal = [_yuv(c) for c in colors]
     cache = {}
     data = rgb.tobytes()
@@ -239,17 +520,17 @@ def _match_colors(rgb, colors):
 
 
 def quantize(img, palette, dither, max_colors=0, clean=False):
-    """Переводит картинку в цвета палитры. -1 = прозрачная точка (не рисуем).
+    """Converts the picture to palette colors. -1 = transparent cell (not painted).
 
-    max_colors - оставить только столько самых нужных цветов (0 = все);
-    clean      - убрать одиночные точки (меньше мелких мазков, быстрее).
+    max_colors - keep only this many of the most used colors (0 = all);
+    clean      - remove single dots (fewer tiny strokes, faster).
     """
     rgb = Image.new("RGB", img.size, (255, 255, 255))
     rgb.paste(img, mask=img.getchannel("A"))
     alpha = img.getchannel("A").tobytes()
     n = len(palette)
 
-    # палитра больше 256 не влезает в один проход - берём первые 256
+    # a palette of more than 256 colors does not fit into one pass - take the first 256
     cand = list(range(min(n, 256)))
 
     def convert():
@@ -273,9 +554,9 @@ def quantize(img, palette, dither, max_colors=0, clean=False):
 
 
 def despeckle(idx, w, h):
-    """Убирает одинокие точки: если ни один сосед (слева/справа/сверху/снизу)
-    не того же цвета, точка берёт самый частый цвет вокруг. Детали сохраняются,
-    а мелкой «пыли», которую пришлось бы тыкать по точке, становится меньше."""
+    """Removes lone dots: if no neighbor (left/right/above/below) has the same color,
+    the dot takes the most frequent color around it. Details survive, while there is
+    less fine "dust" that would have to be clicked dot by dot."""
     out = list(idx)
     for y in range(h):
         for x in range(w):
@@ -299,27 +580,27 @@ def despeckle(idx, w, h):
 
 
 # --------------------------------------------------------------------------
-#  План рисования
+#  Painting plan
 # --------------------------------------------------------------------------
-#  Сетка хранится как bytes: строка за строкой, после каждой строки - 255
-#  (разделитель). Для цвета строим таблицу перевода:
-#     'm' - точка этого цвета (её надо закрасить),
-#     'a' - точка цвета, который будет нарисован ПОЗЖЕ (по ней можно мазать),
-#     '.' - уже готовая точка / прозрачная (по ней мазать нельзя).
-#  Мазок = отрезок от первой до последней 'm' внутри сплошного куска [am]+.
+#  The grid is stored as bytes: row after row, each row followed by 255
+#  (separator). For every color a translation table is built:
+#     'm' - cell of this color (must be painted),
+#     'a' - cell of a color that will be painted LATER (may be painted over),
+#     '.' - finished or transparent cell (must not be touched).
+#  Stroke = segment from the first to the last 'm' inside an unbroken run [am]+.
 _RUN = re.compile(rb"[am]+")
 _DOT = re.compile(rb"m")
 
 
 def set_chunk(cell_px):
-    """Подбирает шаг мыши под размер точки на экране."""
+    """Adapts the mouse step to the size of a cell on the screen."""
     global CHUNK
     CHUNK = max(8, int(CHUNK_PX / max(0.1, cell_px)))
 
 
 def poly_cost(pts):
-    """Сколько шагов (задержек) займёт мазок по точкам pts."""
-    c = 3   # подвести мышь, нажать, отпустить
+    """How many steps (delays) a stroke through the points pts takes."""
+    c = 3   # move the mouse there, press, release
     for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
         c += max(1, math.ceil(max(abs(x1 - x0), abs(y1 - y0)) / CHUNK))
     return c
@@ -338,14 +619,14 @@ def estimate_steps(ops):
 
 
 def big_fill(idx, w, h, k):
-    """Заливка фона крупной кистью (k x k точек) + обводка края мелкой.
-    Возвращает (мазки крупной, мазки мелкой) или None, если не подходит."""
+    """Fills the background with a big brush (k x k cells) and outlines the edge with the
+    small one. Returns (big brush strokes, small brush strokes) or None if it does not fit."""
     cells = [i for i, v in enumerate(idx) if v >= 0]
     x0, x1 = min(i % w for i in cells), max(i % w for i in cells)
     y0, y1 = cells[0] // w, cells[-1] // w
     if len(cells) != (x1 - x0 + 1) * (y1 - y0 + 1) or min(x1 - x0, y1 - y0) < 2 * k:
         return None
-    inset = k / 2 - 0.1      # чуть не доходим до края, край обведёт мелкая кисть
+    inset = k / 2 - 0.1      # stop just short of the edge, the small brush will outline it
     ax, bx, ay, by = x0 + inset, x1 - inset, y0 + inset, y1 - inset
     swap = (by - ay) > (bx - ax)
     if swap:
@@ -370,7 +651,7 @@ def _make_grid(lid, w, h, transpose):
 
 
 def _color_polys(grid, stride, table, use_lines, transpose):
-    """Мазки одного цвета. Возвращает список ломаных [(x, y), ...] в координатах сетки."""
+    """Strokes of one color. Returns a list of polylines [(x, y), ...] in grid coordinates."""
     s = grid.translate(table)
     if not use_lines:
         rows = {}
@@ -394,7 +675,7 @@ def _color_polys(grid, stride, table, use_lines, transpose):
             y, x0 = divmod(i, stride)
             rows.setdefault(y, []).append((x0, j - y * stride))
         def free_line(x0, y0, x1, y1):
-            # можно ли протянуть мышь по прямой, ничего не испортив
+            # can the mouse be dragged along a straight line without spoiling anything
             d = max(abs(x1 - x0), abs(y1 - y0))
             for i in range(1, d):
                 px = x0 + round((x1 - x0) * i / d)
@@ -407,19 +688,19 @@ def _color_polys(grid, stride, table, use_lines, transpose):
         flip = False
         for y in sorted(rows):
             segs = rows[y]
-            if flip:   # змейкой: туда - обратно
+            if flip:   # snake: there and back
                 segs = [(b, a) for a, b in reversed(segs)]
             flip = not flip
             for xa, xb in segs:
                 if polys:
                     p = polys[-1]
                     ex, ey = p[-1]
-                    # не отпуская мышь, переезжаем к следующему мазку, если путь
-                    # проходит только по точкам, которые можно закрашивать
+                    # move on to the next stroke without releasing the button if the way
+                    # crosses only cells that may be painted over
                     if free_line(ex, ey, xa, y):
                         if ey == y - 1 and ex != xa and \
                                 b"." not in s[y * stride + min(ex, xa):y * stride + max(ex, xa) + 1]:
-                            p.append((ex, y))   # ровная змейка: вниз, потом вбок
+                            p.append((ex, y))   # clean snake: down first, then sideways
                         for pt in ((xa, y), (xb, y)):
                             if p[-1] != pt:
                                 p.append(pt)
@@ -431,13 +712,13 @@ def _color_polys(grid, stride, table, use_lines, transpose):
 
 
 def build_plan(idx, w, h, palette, use_lines, skip_bg, big=None):
-    """Составляет план: какой цвет выбрать и какими мазками его рисовать.
+    """Builds the plan: which color to pick and which strokes to paint it with.
 
-    Возвращает (ops, counts, bg). ops:
-      ("c", номер_цвета)      - выбрать цвет в палитре
-      ("p", [(x, y), ...])    - мазок: нажать в первой точке, протянуть по всем, отпустить
-      ("b", размер)           - поставить размер кисти (только если задан big)
-    big = (размер крупной кисти, размер мелкой, крупная в точках): залить фон крупной кистью
+    Returns (ops, counts, bg). ops:
+      ("c", color_index)      - pick a color in the palette
+      ("p", [(x, y), ...])    - stroke: press at the first point, drag through all, release
+      ("b", size)             - set the brush size (only if big is given)
+    big = (big brush size, small brush size, big brush in cells): fill the background with the big brush
     """
     n = len(palette)
     counts = [0] * n
@@ -490,12 +771,12 @@ def build_plan(idx, w, h, palette, use_lines, skip_bg, big=None):
         r, g, b = palette[c][:3]
         return 0.299 * r + 0.587 * g + 0.114 * b
 
-    orders = [head + rest,                                 # крупные цвета первыми
-              head + sorted(rest, key=lum, reverse=True),  # от светлого к тёмному
-              head + sorted(rest, key=lum)]                # от тёмного к светлому
+    orders = [head + rest,                                 # most used colors first
+              head + sorted(rest, key=lum, reverse=True),  # from light to dark
+              head + sorted(rest, key=lum)]                # from dark to light
 
-    # "жадный" порядок: следующим берём цвет, которому больше всего выгодно
-    # быть нарисованным сейчас, а не в самом конце
+    # greedy order: next comes the color that gains the most from being
+    # painted now instead of at the very end
     if use_lines and len(rest) <= 40:
         alone = {c: best_polys(c, ())[0] for c in rest}
         rem = set(rest)
@@ -519,8 +800,8 @@ def build_plan(idx, w, h, palette, use_lines, skip_bg, big=None):
 
 
 def find_missed(idx, w, h, shot):
-    """Сравнивает снимок готовой картины с планом. Возвращает номера точек, на
-    которых виден явно чужой цвет. Как цвета выглядят в игре, берём с самой картины."""
+    """Compares a screenshot of the finished painting with the plan. Returns the cells that
+    clearly show a wrong color. What colors look like in the game is read from the painting itself."""
     px = shot.load()
     seen = [None] * (w * h)
     groups = {}
@@ -554,8 +835,8 @@ def find_missed(idx, w, h, shot):
 
 
 def build_repair(idx, w, h, bad):
-    """Мазки, которые закрашивают только пропущенные точки (bad). Мазок может
-    проходить и по соседним точкам того же цвета."""
+    """Strokes that paint only the missed cells (bad). A stroke may also run across
+    neighboring cells of the same color."""
     colors = {}
     for i in bad:
         colors.setdefault(idx[i], set()).add(i)
@@ -577,8 +858,8 @@ def build_repair(idx, w, h, bad):
 
 
 def simulate(ops, w, h, start=None, big_size=None, big_cells=BIG_BRUSH):
-    """Проверка плана без игры: рисует мазки на сетке кистью в 1 точку
-    (или BIG_BRUSH точек, когда выбран размер big_size)."""
+    """Checks the plan without the game: paints the strokes on a grid with a 1-cell brush
+    (or BIG_BRUSH cells while the size big_size is selected)."""
     big = False
     grid = list(start) if start else [-1] * (w * h)
     color = -1
@@ -595,7 +876,7 @@ def simulate(ops, w, h, start=None, big_size=None, big_cells=BIG_BRUSH):
             for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
                 for cy in range(math.ceil(min(ya, yb) - r - 0.49), math.floor(max(ya, yb) + r + 0.49) + 1):
                     for cx in range(math.ceil(min(xa, xb) - r - 0.49), math.floor(max(xa, xb) + r + 0.49) + 1):
-                        # клетка задета кистью; за край картинки выходить нельзя
+                        # the brush touches the cell; it must not leave the picture
                         full = min(xa, xb) - r <= cx - 0.5 and cx + 0.5 <= max(xa, xb) + r and \
                             min(ya, yb) - r <= cy - 0.5 and cy + 0.5 <= max(ya, yb) + r
                         touched = min(xa, xb) - r < cx + 0.5 and cx - 0.5 < max(xa, xb) + r and \
@@ -603,7 +884,7 @@ def simulate(ops, w, h, start=None, big_size=None, big_cells=BIG_BRUSH):
                         if full:
                             grid[cy * w + cx] = color
                         elif touched and not (0 <= cx < w and 0 <= cy < h):
-                            raise ValueError("крупная кисть вышла за край")
+                            raise ValueError("the big brush left the picture")
             continue
         x, y = pts[0]
         grid[y * w + x] = color
@@ -630,26 +911,26 @@ def cell_centers(p0, p1, cols, rows):
 def fmt_time(sec):
     sec = int(sec)
     if sec < 60:
-        return "%d сек" % sec
-    return "%d мин %02d сек" % (sec // 60, sec % 60)
+        return Text("sec", s=sec)
+    return Text("min_sec", m=sec // 60, s=sec % 60)
 
 
 # --------------------------------------------------------------------------
-#  Панель кисти в Rust: где ползунки и что на них стоит
+#  Brush panel in Rust: where the sliders are and what they are set to
 # --------------------------------------------------------------------------
 BRUSH_SPACING = 0.14
-BRUSH_MAX = 100.0     # правый конец ползунка "Размер"
+BRUSH_MAX = 100.0     # right end of the "Size" slider
 
 
 MAX_WIDTH = 512
-PROBE_SIZE = 20       # размер пробного квадрата, которым измеряем холст
+PROBE_SIZE = 20       # size of the test square that is used to measure the canvas
 
 
 def auto_brush_size(width, tex, cell_px=None):
-    """Размер кисти: одна точка картинки на холсте + небольшой нахлёст.
-    Мышка ходит по целым пикселям, поэтому соседние ряды бывают чуть дальше
-    друг от друга - на мелкой сетке нахлёст нужен больше, иначе будут щели.
-    Запас - ещё 1 пиксель, но не больше 1.75 точки, чтобы не портить соседние."""
+    """Brush size: one picture cell on the canvas plus a small overlap.
+    The mouse moves in whole pixels, so neighboring rows are sometimes a bit further
+    apart - a fine grid needs more overlap, otherwise there will be gaps.
+    The reserve is 1 more pixel, but at most 1.75 cells, so that neighbors stay intact."""
     k = 1.15
     if cell_px:
         k = min(1.75, max(k, (math.ceil(cell_px) + 1) / cell_px))
@@ -657,12 +938,12 @@ def auto_brush_size(width, tex, cell_px=None):
 
 
 def measure_square(before, after):
-    """Размер (в пикселях) квадрата, который появился между двумя снимками, или None."""
+    """Size (in pixels) of the square that appeared between two screenshots, or None."""
     w, h = before.size
     a, b = before.load(), after.load()
     cols, rows = [0] * w, [0] * h
     diff = [[sum(abs(i - j) for i, j in zip(a[x, y], b[x, y])) for x in range(w)] for y in range(h)]
-    # край квадрата размыт, поэтому границу берём на половине силы изменения
+    # the edge of the square is blurred, so the border is taken at half of the change
     limit = max(90, diff[h // 2][w // 2] * 0.5)
     for y in range(h):
         for x in range(w):
@@ -687,13 +968,13 @@ def grab_screen(box):
 
 
 def is_backdrop(c):
-    """Похоже ли на тёмный фон вокруг таблички в окне рисования."""
+    """Does it look like the dark backdrop around the sign in the painting window."""
     r, g, b = c
     return max(c) < 80 and r >= g - 2 and g >= b - 2 and r - b < 32
 
 
 def sign_is_bigger(canvas, grab=grab_screen):
-    """Видно ли, что табличка на экране заметно больше отмеченной области."""
+    """Is the sign on the screen clearly bigger than the marked area."""
     x0, y0, x1, y1 = canvas
     dx, dy = (x1 - x0) * 0.08, (y1 - y0) * 0.08
     box = (int(x0 - dx) - 2, int(y0 - dy) - 2, int(x1 + dx) + 3, int(y1 + dy) + 3)
@@ -709,7 +990,7 @@ def sign_is_bigger(canvas, grab=grab_screen):
 
 
 def _flat_rect(im, x, y):
-    """Границы одноцветной клетки вокруг точки."""
+    """Borders of the single-colored cell around a point."""
     c = im.getpixel((x, y))
 
     def same(px, py):
@@ -729,8 +1010,8 @@ def _flat_rect(im, x, y):
 
 
 class BrushPanel:
-    """Координаты панели считаются от палитры: верхняя правая клетка - белая,
-    нижняя правая - светло-красная, остальное стоит на постоянном расстоянии."""
+    """Panel coordinates are derived from the palette: the top right cell is white, the
+    bottom right one is light red, everything else sits at a constant distance."""
     ROWS = {"size": -165, "spacing": -128, "opacity": -91}
 
     def __init__(self, p0, p1, grab=grab_screen):
@@ -767,13 +1048,13 @@ class BrushPanel:
         return [im.getpixel((i, 0)) for i in range(im.width)]
 
     def _is_track(self, name):
-        # полоса ползунка зеленоватая по всей длине
+        # the slider track is greenish along its whole length
         px = self._line(name)
         good = sum(1 for r, g, b in px if g > 55 and g > r and g > b + 15)
         return good > len(px) * 0.85
 
     def fill(self, name):
-        """Какая часть ползунка закрашена: 0..1."""
+        """Which part of the slider is filled: 0..1."""
         px = self._line(name)
         n = 0
         for i, (r, g, b) in enumerate(px):
@@ -789,25 +1070,25 @@ class BrushPanel:
 
 
 # --------------------------------------------------------------------------
-#  Рисование (в отдельном потоке)
+#  Painting (in a separate thread)
 # --------------------------------------------------------------------------
 class StopPainting(Exception):
-    pass
+    """Carries a Text with the reason."""
 
 
 class PausePainting(Exception):
-    pass
+    """Carries a Text with the reason."""
 
 
 class PaintJob(threading.Thread):
     def __init__(self, ops, start, cal, w, h, delay, stop_event, is_test=False, brush=None,
                  measure=False, inspect=False, repair=0):
         super().__init__(daemon=True)
-        self.brush = brush      # размер кисти или None - не трогать настройки в игре
-        self.inspect = inspect  # в конце снять картину, чтобы найти пропуски
-        self.repair = repair    # какой по счёту проход дорисовки (0 - обычное рисование)
+        self.brush = brush      # brush size, or None - leave the in-game settings alone
+        self.inspect = inspect  # take a screenshot at the end to find missed cells
+        self.repair = repair    # number of the repair pass (0 - normal painting)
         self.shot = None
-        self.measure = measure  # не рисовать, а только измерить холст
+        self.measure = measure  # do not paint, only measure the canvas
         self.tex = None
         self.setting_up = False
         self.panel = None
@@ -815,9 +1096,9 @@ class PaintJob(threading.Thread):
         self.pause_event = threading.Event()
         self.paused = False
         self.pause_text = ""
-        self.idle = 0.0         # сколько времени ушло на паузы и настройку кисти
+        self.idle = 0.0         # time spent on pauses and on setting up the brush
         self.chunk = CHUNK
-        self.cost = [0]         # сколько шагов сделано к началу каждого мазка
+        self.cost = [0]         # how many steps are done before each stroke starts
         for op in ops:
             self.cost.append(self.cost[-1] + op_cost(op))
         self.ops, self.pos, self.start_pos = ops, start, start
@@ -827,8 +1108,8 @@ class PaintJob(threading.Thread):
         self.is_test = is_test
         self.finished = False
         self.completed = False
-        self.reason = ""
-        self.reason_ok = ""
+        self.reason = ""        # Text shown when the job ends
+        self.reason_ok = None   # the same for a successful end, None - the usual one
         self.expect = None
         self.is_down = False
         self.t0 = time.time()
@@ -845,13 +1126,13 @@ class PaintJob(threading.Thread):
 
     def check(self):
         if self.stop_event.is_set():
-            raise StopPainting("Остановлено (F10). Можно нажать «Продолжить».")
+            raise StopPainting(Text("stopped"))
         if self.pause_event.is_set():
-            raise PausePainting("Пауза.")
+            raise PausePainting(Text("paused"))
         if self.expect is not None:
             cx, cy = cursor_pos()
             if abs(cx - self.expect[0]) > MOVE_TOLERANCE or abs(cy - self.expect[1]) > MOVE_TOLERANCE:
-                raise PausePainting("Пауза: ты сдвинул мышку.")
+                raise PausePainting(Text("paused_mouse"))
 
     def move(self, x, y):
         self.check()
@@ -888,7 +1169,7 @@ class PaintJob(threading.Thread):
             x, y = nx, ny
         self.up()
 
-    # ---------- настройка кисти в игре ----------
+    # ---------- in-game brush setup ----------
     def click(self, x, y):
         self.move(x, y)
         time.sleep(0.05)
@@ -904,7 +1185,7 @@ class PaintJob(threading.Thread):
         time.sleep(0.05)
         type_text("%.2f" % value)
         time.sleep(0.05)
-        self.click(*panel.icon())     # клик мимо поля - игра принимает число
+        self.click(*panel.icon())     # click outside the field - the game accepts the number
         time.sleep(0.12)
 
     def slide_value(self, panel, name, part):
@@ -919,17 +1200,15 @@ class PaintJob(threading.Thread):
         time.sleep(0.12)
 
     def setup_brush(self, size):
-        hint = " Выставь кисть сам и сними галочку «Сам настраивать кисть»."
         panel = BrushPanel(self.cal["p0"], self.cal["p1"])
         if not panel.ok:
-            raise StopPainting("Не нашёл на экране ползунки кисти. Открой табличку в Rust и настрой "
-                               "палитру заново (шаг 2)." + hint)
+            raise StopPainting(Text("no_sliders"))
         if not panel.is_square():
             self.click(*panel.icon())
             time.sleep(0.15)
             if not panel.is_square():
-                raise StopPainting("Не получилось выбрать квадратную кисть." + hint)
-        # проверяем, принимает ли поле числа: вводим 40 и смотрим на полоску
+                raise StopPainting(Text("no_square"))
+        # does the field accept numbers: type 40 and look at the slider
         self.type_value(panel, "size", 40)
         self.panel = panel
         self.typed = abs(panel.fill("size") - 0.394) < 0.04
@@ -947,12 +1226,10 @@ class PaintJob(threading.Thread):
         if not self.typed or abs(panel.fill(name) - part) > 0.03:
             self.slide_value(panel, name, part)
         if abs(panel.fill(name) - part) > 0.03:
-            names = {"size": "размер", "spacing": "интервал", "opacity": "прозрачность"}
-            raise StopPainting("Не получилось поставить %s: нужно %.2f. Выставь кисть сам и сними "
-                               "галочку «Сам настраивать кисть»." % (names[name], value))
+            raise StopPainting(Text("no_value", name=Text("name_" + name), value=value))
 
     def take_shot(self):
-        """Убираем мышку с таблички и снимаем готовую картину."""
+        """Moves the mouse off the sign and takes a screenshot of the finished painting."""
         try:
             mouse_move(*(int(round(v)) for v in self.panel.icon()))
             time.sleep(0.35)
@@ -961,13 +1238,13 @@ class PaintJob(threading.Thread):
             self.shot = None
 
     def measure_canvas(self):
-        """Ставим один квадрат известного размера посередине и смотрим, какой он
-        на экране. Так узнаём, сколько точек холста в отмеченной области."""
+        """Puts one square of a known size in the middle and looks how big it is on the
+        screen. This tells how many canvas texels the marked area has."""
         x0, y0, x1, y1 = self.cal["canvas"]
         cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
         r = int(max(x1 - x0, y1 - y0) * 0.25)
         box = (cx - r, cy - r, cx + r, cy + r)
-        before = grab_screen(box)       # мышка сейчас на панели и не мешает
+        before = grab_screen(box)       # the mouse is over the panel now and not in the way
         mid = before.resize((9, 9)).getpixel((4, 4))
         pal = self.cal["palette"]
         self.pick(max(range(len(pal)), key=lambda i: sum((a - b) ** 2 for a, b in zip(pal[i], mid))))
@@ -980,14 +1257,14 @@ class PaintJob(threading.Thread):
             self.tex = int(round(PROBE_SIZE * (x1 - x0) / min(got)))
 
     def last(self, kind):
-        """Последний выбранный цвет ("c") или размер кисти ("b") до текущего места."""
+        """The last picked color ("c") or brush size ("b") before the current position."""
         for j in range(min(self.pos, len(self.ops)) - 1, -1, -1):
             if self.ops[j][0] == kind:
                 return self.ops[j][1]
         return None
 
     def prepare(self):
-        """Перед стартом и после каждой паузы: ставим кисть и текущий цвет."""
+        """Before the start and after every pause: set the brush and the current color."""
         t = time.time()
         if self.brush:
             self.setting_up = True
@@ -1001,7 +1278,7 @@ class PaintJob(threading.Thread):
         self.idle += time.time() - t
 
     def hold(self, text):
-        """Пауза: отпускаем мышь и ждём F8 / F9."""
+        """Pause: release the mouse button and wait for F8 / F9."""
         if self.is_down:
             mouse_up()
             self.is_down = False
@@ -1013,7 +1290,7 @@ class PaintJob(threading.Thread):
         self.paused = True
         while self.paused:
             if self.stop_event.is_set():
-                raise StopPainting("Остановлено (F10). Можно нажать «Продолжить».")
+                raise StopPainting(Text("stopped"))
             time.sleep(0.03)
         self.idle += time.time() - t
 
@@ -1045,17 +1322,16 @@ class PaintJob(threading.Thread):
                         self.stroke(op[1])
                     self.pos += 1
                 except PausePainting as e:
-                    self.hold(str(e))
+                    self.hold(e.args[0])
                     ready = False
             self.completed = True
             if self.inspect:
                 self.take_shot()
-            self.reason = self.reason_ok or (
-                "Готово! Проба закончена." if self.is_test else "Готово! Картина нарисована.")
+            self.reason = self.reason_ok or Text("done_test" if self.is_test else "done")
         except StopPainting as e:
-            self.reason = str(e)
+            self.reason = e.args[0]
         except Exception as e:
-            self.reason = "Ошибка: %s" % e
+            self.reason = Text("error", error=e)
         finally:
             if self.is_down:
                 mouse_up()
@@ -1063,16 +1339,16 @@ class PaintJob(threading.Thread):
 
 
 # --------------------------------------------------------------------------
-#  Окно обрезки картинки
+#  Crop window
 # --------------------------------------------------------------------------
 class CropDialog:
-    """Выделяешь мышкой кусок картинки, который надо нарисовать."""
+    """The user marks the part of the picture to paint with the mouse."""
     MAXW, MAXH = 640, 480
 
     def __init__(self, app, src, ratio, crop):
         self.app, self.src, self.ratio = app, src, ratio
         top = self.top = tk.Toplevel(app.root)
-        top.title("Обрезать картинку")
+        top.title(str(Text("crop_title")))
         top.resizable(False, False)
         top.transient(app.root)
         top.grab_set()
@@ -1080,9 +1356,7 @@ class CropDialog:
         k = self.k = min(self.MAXW / src.width, self.MAXH / src.height)
         self.dw, self.dh = max(1, int(src.width * k)), max(1, int(src.height * k))
         self._img = ImageTk.PhotoImage(src.convert("RGB").resize((self.dw, self.dh), LANCZOS))
-        hint = "Зажми левую кнопку мыши и выдели кусок, который хочешь нарисовать."
-        if ratio:
-            hint += "\nРамка сама держит форму таблички."
+        hint = str(Text("crop_hint_ratio" if ratio else "crop_hint"))
         ttk.Label(top, text=hint, padding=6).grid(row=0, column=0, columnspan=3, sticky="w")
         self.cv = tk.Canvas(top, width=self.dw, height=self.dh, highlightthickness=0, cursor="crosshair")
         self.cv.grid(row=1, column=0, columnspan=3, padx=6)
@@ -1094,9 +1368,9 @@ class CropDialog:
             self.set_sel(l * k, t * k, r * k, b * k)
         self.cv.bind("<ButtonPress-1>", self.on_press)
         self.cv.bind("<B1-Motion>", self.on_drag)
-        ttk.Button(top, text="Обрезать", command=self.ok).grid(row=2, column=0, pady=6)
-        ttk.Button(top, text="Вся картинка", command=self.reset).grid(row=2, column=1, pady=6)
-        ttk.Button(top, text="Отмена", command=top.destroy).grid(row=2, column=2, pady=6)
+        ttk.Button(top, text=str(Text("crop_ok")), command=self.ok).grid(row=2, column=0, pady=6)
+        ttk.Button(top, text=str(Text("crop_all")), command=self.reset).grid(row=2, column=1, pady=6)
+        ttk.Button(top, text=str(Text("cancel")), command=top.destroy).grid(row=2, column=2, pady=6)
 
     def set_sel(self, x0, y0, x1, y1):
         self.sel = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
@@ -1134,25 +1408,20 @@ class CropDialog:
 
 
 # --------------------------------------------------------------------------
-#  Окно программы
+#  Main window
 # --------------------------------------------------------------------------
-CAL_STEPS = [
-    "ЛЕВЫЙ ВЕРХНИЙ угол области рисования",
-    "ПРАВЫЙ НИЖНИЙ угол области рисования",
-    "центр ПЕРВОЙ клетки палитры (левый верхний цвет)",
-    "центр ПОСЛЕДНЕЙ клетки палитры (правый нижний цвет)",
-]
-BG_FILL = "залить одним движением"
-BG_SKIP = "не рисовать (табличка уже закрашена)"
+CAL_STEPS = ("cal_1", "cal_2", "cal_3", "cal_4")     # keys of the setup steps
+GREEN, ORANGE, RED, BLUE, GRAY = "#1a7f37", "#b35900", "#c00", "#0b57d0", "#666"
 
 
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Rust Painter - рисование на табличках")
         root.resizable(False, False)
 
-        self.cfg = self.load_settings()
+        self.cfg = read_settings()
+        self.texts = {}         # widget -> what it shows, to redraw it in another language
+        self.file_name = ""
         self.src = None
         self.crop = None
         self.ops = []
@@ -1164,7 +1433,7 @@ class App:
         self.resume_pos = 0
         self.plan_key = None
         self.idx = []
-        self.size_ok = None     # табличка, про размер которой уже предупредили
+        self.size_ok = None     # the sign whose size has already been warned about
         self.saved_at = 0
         self.armed = None
         self.cal_step = None
@@ -1180,95 +1449,101 @@ class App:
         self.v_delay = tk.IntVar(value=g("delay", 25))
         self.v_dither = tk.BooleanVar(value=g("dither", False))
         self.v_lines = tk.BooleanVar(value=g("lines", True))
-        self.v_bg = tk.StringVar(value=BG_SKIP if g("skip_bg", False) else BG_FILL)
+        self.v_skip = tk.BooleanVar(value=bool(g("skip_bg", False)))
         self.v_contain = tk.BooleanVar(value=g("contain", False))
         self.v_clean = tk.BooleanVar(value=g("clean", False))
         self.v_maxc = tk.IntVar(value=g("max_colors", 0))
         self.v_auto = tk.BooleanVar(value=g("auto_brush", True))
         self.v_brush = tk.StringVar(value=str(g("brush", 0)))
         self.v_tex = tk.IntVar(value=g("tex", 256))
+        self.v_lang = tk.StringVar(value=use_language(g("lang")))
 
         self.build_ui()
-        for v in (self.v_width, self.v_delay, self.v_dither, self.v_lines, self.v_bg,
+        for v in (self.v_width, self.v_delay, self.v_dither, self.v_lines, self.v_skip,
                   self.v_contain, self.v_clean, self.v_maxc, self.v_auto, self.v_brush, self.v_tex):
             v.trace_add("write", lambda *a: self.schedule_rebuild())
 
         if self.cfg.get("palette"):
             self.draw_palette()
-            self.l_cal.config(text="Настройка загружена с прошлого раза. "
-                                   "Если табличка другого размера - настрой заново.")
+            self.put(self.l_cal, Text("cal_loaded"))
         if not IS_WIN:
-            self.set_status("Эта программа работает только на Windows.", "#c00")
-        self.l_brush.config(text=self.brush_hint())
+            self.set_status(Text("windows_only"), RED)
+        self.put(self.l_brush, self.brush_hint())
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.load_progress()
         root.after(20, self.tick)
 
-    # ---------- интерфейс ----------
+    # ---------- interface ----------
     def build_ui(self):
         top = ttk.Frame(self.root, padding=8)
         top.grid()
         P = dict(padx=4, pady=3)
 
-        f1 = ttk.LabelFrame(top, text="1. Картинка", padding=6)
+        def label(parent, key):
+            return self.put(ttk.Label(parent), Text(key))
+
+        def button(parent, key, command):
+            return self.put(ttk.Button(parent, command=command), Text(key))
+
+        def check(parent, key, var):
+            return self.put(ttk.Checkbutton(parent, variable=var), Text(key))
+
+        def section(key):
+            return self.put(ttk.LabelFrame(top, padding=6), Text(key))
+
+        f1 = section("sec_picture")
         f1.grid(row=0, column=0, sticky="we", **P)
-        ttk.Button(f1, text="Открыть картинку…", command=self.open_image).grid(row=0, column=0)
-        ttk.Button(f1, text="Обрезать…", command=self.open_crop).grid(row=0, column=1, padx=(6, 0))
-        ttk.Button(f1, text="Повернуть", command=self.rotate).grid(row=0, column=2, padx=(6, 0))
-        self.l_file = ttk.Label(f1, text="не выбрана", width=24)
+        button(f1, "btn_open", self.open_image).grid(row=0, column=0)
+        button(f1, "btn_crop", self.open_crop).grid(row=0, column=1, padx=(6, 0))
+        button(f1, "btn_rotate", self.rotate).grid(row=0, column=2, padx=(6, 0))
+        self.l_file = self.put(ttk.Label(f1, width=24), Text("no_file"))
         self.l_file.grid(row=0, column=3, padx=6)
 
-        f2 = ttk.LabelFrame(top, text="2. Где табличка и палитра", padding=6)
+        f2 = section("sec_place")
         f2.grid(row=1, column=0, sticky="we", **P)
-        ttk.Label(f2, text="Палитра: столбцов").grid(row=0, column=0, sticky="w")
+        label(f2, "pal_cols").grid(row=0, column=0, sticky="w")
         ttk.Spinbox(f2, from_=1, to=16, width=4, textvariable=self.v_cols).grid(row=0, column=1)
-        ttk.Label(f2, text="строк").grid(row=0, column=2, padx=(8, 0))
+        label(f2, "pal_rows").grid(row=0, column=2, padx=(8, 0))
         ttk.Spinbox(f2, from_=1, to=64, width=4, textvariable=self.v_rows).grid(row=0, column=3)
-        ttk.Button(f2, text="Настроить (кнопкой F9)", command=self.start_calibration).grid(
-            row=0, column=4, padx=(12, 0))
-        self.l_cal = ttk.Label(f2, text="Ещё не настроено.", wraplength=440, justify="left")
+        button(f2, "btn_setup", self.start_calibration).grid(row=0, column=4, padx=(12, 0))
+        self.l_cal = self.put(ttk.Label(f2, wraplength=440, justify="left"), Text("cal_none"))
         self.l_cal.grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 2))
         self.c_pal = tk.Canvas(f2, width=440, height=22, highlightthickness=0, bg="#2b2b2b")
         self.c_pal.grid(row=2, column=0, columnspan=5, sticky="w")
 
-        f3 = ttk.LabelFrame(top, text="3. Настройки", padding=6)
+        f3 = section("sec_settings")
         f3.grid(row=2, column=0, sticky="we", **P)
-        ttk.Label(f3, text="Ширина (точек):").grid(row=0, column=0, sticky="w")
+        label(f3, "width").grid(row=0, column=0, sticky="w")
         ttk.Spinbox(f3, from_=8, to=MAX_WIDTH, width=5, textvariable=self.v_width).grid(row=0, column=1, sticky="w")
-        self.l_grid = ttk.Label(f3, text="")
+        self.l_grid = ttk.Label(f3)
         self.l_grid.grid(row=0, column=2, sticky="w", padx=6)
-        ttk.Label(f3, text="Задержка (мс):").grid(row=1, column=0, sticky="w")
+        label(f3, "delay").grid(row=1, column=0, sticky="w")
         ttk.Spinbox(f3, from_=5, to=300, width=5, textvariable=self.v_delay).grid(row=1, column=1, sticky="w")
-        ttk.Label(f3, text="меньше = быстрее; если точки пропадают - увеличь").grid(
-            row=1, column=2, sticky="w", padx=6)
-        ttk.Label(f3, text="Цветов не больше:").grid(row=2, column=0, sticky="w")
+        label(f3, "delay_hint").grid(row=1, column=2, sticky="w", padx=6)
+        label(f3, "max_colors").grid(row=2, column=0, sticky="w")
         ttk.Spinbox(f3, from_=0, to=64, width=5, textvariable=self.v_maxc).grid(row=2, column=1, sticky="w")
-        ttk.Label(f3, text="0 = все; меньше цветов = быстрее").grid(row=2, column=2, sticky="w", padx=6)
-        ttk.Label(f3, text="Фон:").grid(row=3, column=0, sticky="w")
-        ttk.Combobox(f3, textvariable=self.v_bg, values=(BG_FILL, BG_SKIP), state="readonly",
-                     width=36).grid(row=3, column=1, columnspan=2, sticky="w")
-        ttk.Checkbutton(f3, text="Рисовать мазками (намного быстрее)", variable=self.v_lines).grid(
-            row=4, column=0, columnspan=3, sticky="w")
-        ttk.Checkbutton(f3, text="Убрать одиночные точки (быстрее, чуть проще картинка)",
-                        variable=self.v_clean).grid(row=5, column=0, columnspan=3, sticky="w")
-        ttk.Checkbutton(f3, text="Сглаживание цветов (дизеринг) - красивее для фото, но дольше",
-                        variable=self.v_dither).grid(row=6, column=0, columnspan=3, sticky="w")
-        ttk.Checkbutton(f3, text="Не обрезать картинку (вписать целиком)", variable=self.v_contain).grid(
-            row=7, column=0, columnspan=3, sticky="w")
-        ttk.Checkbutton(f3, text="Сам настраивать кисть в Rust (квадрат, размер, интервал, прозрачность)",
-                        variable=self.v_auto).grid(row=8, column=0, columnspan=3, sticky="w")
+        label(f3, "max_colors_hint").grid(row=2, column=2, sticky="w", padx=6)
+        label(f3, "background").grid(row=3, column=0, sticky="w")
+        self.c_bg = ttk.Combobox(f3, state="readonly", width=36)
+        self.c_bg.grid(row=3, column=1, columnspan=2, sticky="w")
+        self.c_bg.bind("<<ComboboxSelected>>", lambda e: self.v_skip.set(self.c_bg.current() == 1))
+        check(f3, "opt_lines", self.v_lines).grid(row=4, column=0, columnspan=3, sticky="w")
+        check(f3, "opt_clean", self.v_clean).grid(row=5, column=0, columnspan=3, sticky="w")
+        check(f3, "opt_dither", self.v_dither).grid(row=6, column=0, columnspan=3, sticky="w")
+        check(f3, "opt_contain", self.v_contain).grid(row=7, column=0, columnspan=3, sticky="w")
+        check(f3, "opt_auto", self.v_auto).grid(row=8, column=0, columnspan=3, sticky="w")
         fb = ttk.Frame(f3)
         fb.grid(row=9, column=0, columnspan=3, sticky="w", padx=(18, 0))
-        ttk.Label(fb, text="Размер кисти:").grid(row=0, column=0)
+        label(fb, "brush_size").grid(row=0, column=0)
         ttk.Spinbox(fb, from_=0, to=100, increment=0.1, width=5, textvariable=self.v_brush).grid(
             row=0, column=1, padx=4)
         self.l_brush = ttk.Label(fb, text="")
         self.l_brush.grid(row=0, column=2)
-        ttk.Label(fb, text="Холст (измерю сам):").grid(row=0, column=3, padx=(10, 0))
+        label(fb, "canvas").grid(row=0, column=3, padx=(10, 0))
         ttk.Combobox(fb, textvariable=self.v_tex, values=(64, 128, 256, 512, 1024), width=5).grid(
             row=0, column=4, padx=4)
 
-        f4 = ttk.LabelFrame(top, text="Как получится", padding=6)
+        f4 = section("sec_preview")
         f4.grid(row=3, column=0, sticky="we", **P)
         self.c_prev = tk.Canvas(f4, width=440, height=250, highlightthickness=0, bg="#2b2b2b")
         self.c_prev.grid(row=0, column=0)
@@ -1277,49 +1552,68 @@ class App:
 
         f5 = ttk.Frame(top)
         f5.grid(row=4, column=0, sticky="we", **P)
-        ttk.Button(f5, text="Проба кисти", command=lambda: self.arm("test")).grid(row=0, column=0)
-        ttk.Button(f5, text="▶ Рисовать", command=lambda: self.arm("paint")).grid(row=0, column=1, padx=6)
-        ttk.Button(f5, text="Продолжить", command=lambda: self.arm("resume")).grid(row=0, column=2)
+        button(f5, "btn_test", lambda: self.arm("test")).grid(row=0, column=0)
+        button(f5, "btn_paint", lambda: self.arm("paint")).grid(row=0, column=1, padx=6)
+        button(f5, "btn_resume", lambda: self.arm("resume")).grid(row=0, column=2)
         self.pb = ttk.Progressbar(top, length=450, maximum=100)
         self.pb.grid(row=5, column=0, **P)
-        self.l_status = tk.Label(top, text="Открой картинку и настрой табличку.", wraplength=450,
-                                 justify="left", fg="#1a7f37", font=("Segoe UI", 10, "bold"))
+        self.l_status = tk.Label(top, wraplength=450, justify="left", font=("Segoe UI", 10, "bold"))
+        self.set_status(Text("st_start"))
         self.l_status.grid(row=6, column=0, sticky="w", **P)
-        ttk.Label(top, text="F9 - старт / запомнить точку      F8 - пауза (или дёрни мышку)      F10 - стоп",
-                  foreground="#666").grid(row=7, column=0, sticky="w", **P)
+        self.put(ttk.Label(top, foreground=GRAY), Text("hotkeys")).grid(row=7, column=0, sticky="w", **P)
 
-    def set_status(self, text, color="#1a7f37"):
-        self.l_status.config(text=text, fg=color)
+        lang = ttk.Frame(f5)
+        lang.grid(row=0, column=3, sticky="e")
+        f5.columnconfigure(3, weight=1)
+        for i, code in enumerate(STRINGS):
+            ttk.Radiobutton(lang, text=code.upper(), value=code, variable=self.v_lang, width=4,
+                            style="Toolbutton", command=self.change_language).grid(row=0, column=i)
+        self.refresh_texts()
 
-    # ---------- настройки ----------
-    def load_settings(self):
-        try:
-            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
+    def put(self, widget, text):
+        """Shows a Text (or a plain string) in a widget and remembers it for a language change."""
+        self.texts[widget] = text
+        widget.config(text=str(text))
+        return widget
 
+    def set_status(self, text, color=GREEN):
+        self.put(self.l_status, text).config(fg=color)
+
+    def refresh_texts(self):
+        """Redraws everything that depends on the language."""
+        self.root.title(str(Text("title")))
+        for widget, text in self.texts.items():
+            widget.config(text=str(text))
+        self.c_bg.config(values=(str(Text("bg_fill")), str(Text("bg_skip"))))
+        self.c_bg.current(1 if self.v_skip.get() else 0)
+
+    def change_language(self):
+        use_language(self.v_lang.get())
+        self.refresh_texts()
+        self.save_settings()
+
+    # ---------- settings ----------
     def save_settings(self):
         try:
             self.cfg.update(width=self.iv(self.v_width, 64), delay=self.iv(self.v_delay, 25),
                             dither=self.v_dither.get(), lines=self.v_lines.get(),
-                            skip_bg=self.v_bg.get() == BG_SKIP, contain=self.v_contain.get(),
+                            skip_bg=self.v_skip.get(), contain=self.v_contain.get(),
                             clean=self.v_clean.get(), max_colors=self.iv(self.v_maxc, 0),
                             auto_brush=self.v_auto.get(), brush=self.manual_brush(),
-                            tex=self.iv(self.v_tex, 256))
+                            tex=self.iv(self.v_tex, 256), lang=LANG)
             with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f, ensure_ascii=False, indent=1)
         except Exception:
             pass
 
-    # ---------- недорисованная картина ----------
+    # ---------- unfinished painting ----------
     def save_progress(self, pos):
         self.saved_at = time.time()
         try:
             tmp = PROGRESS_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(dict(ops=self.ops, gw=self.gw, gh=self.gh, pos=pos, chunk=CHUNK, idx=self.idx,
-                               name=self.l_file.cget("text")), f, ensure_ascii=False)
+                               name=self.file_name), f, ensure_ascii=False)
             os.replace(tmp, PROGRESS_FILE)
         except Exception:
             pass
@@ -1334,15 +1628,14 @@ class App:
             self.ops, self.gw, self.gh, self.resume_pos = d["ops"], d["gw"], d["gh"], d["pos"]
             CHUNK = max(8, int(d["chunk"]))
             self.idx = d.get("idx") or []
-            self.l_file.config(text=d["name"])
+            self.set_file_name(d["name"])
         except Exception:
             return
         total = estimate_steps(self.ops)
         part = 100 * estimate_steps(self.ops[:self.resume_pos]) / total
         self.pb["value"] = part
-        self.l_info.config(text="Недорисованная картина: готово %d%%. Открой ту же табличку и нажми "
-                                "«Продолжить». Если откроешь другую картинку, начнётся новая." % part)
-        self.set_status("Есть недорисованная картина. «Продолжить» → F9 в Rust.", "#b35900")
+        self.put(self.l_info, Text("unfinished_info", percent=int(part)))
+        self.set_status(Text("unfinished"), ORANGE)
 
     @staticmethod
     def iv(var, default):
@@ -1360,11 +1653,11 @@ class App:
     def brush_hint(self):
         v, auto = self.manual_brush(), self.brush_size(auto=True)
         if 1 <= v < auto * 0.95:
-            return "мало, будут щели! Нужно %.2f (впиши 0)" % auto
-        return "0 = сам (сейчас %.2f)" % self.brush_size()
+            return Text("brush_small", size=auto)
+        return Text("brush_auto", size=self.brush_size())
 
     def brush_size(self, width=None, auto=False):
-        """Какой размер поставить в игре: свой или посчитанный."""
+        """Which size to set in the game: the user's own or the calculated one."""
         v = self.manual_brush()
         if v >= 1 and not auto:
             return v
@@ -1375,11 +1668,12 @@ class App:
         width = width or max(8, self.iv(self.v_width, 64))
         return auto_brush_size(width, max(16, self.iv(self.v_tex, 256)), cell)
 
-    # ---------- картинка ----------
+    # ---------- picture ----------
     def open_image(self):
         path = filedialog.askopenfilename(
-            title="Выбери картинку",
-            filetypes=[("Картинки", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"), ("Все файлы", "*.*")])
+            title=str(Text("dlg_open")),
+            filetypes=[(str(Text("ft_pictures")), "*.png *.jpg *.jpeg *.bmp *.gif *.webp"),
+                       (str(Text("ft_all")), "*.*")])
         if not path:
             return
         try:
@@ -1387,16 +1681,20 @@ class App:
             im = ImageOps.exif_transpose(im)
             self.src = im.convert("RGBA")
         except Exception as e:
-            messagebox.showerror("Rust Painter", "Не получилось открыть картинку:\n%s" % e)
+            messagebox.showerror("Rust Painter", str(Text("open_failed", error=e)))
             return
         self.crop = None
         self.plan_key = None
-        self.l_file.config(text=os.path.basename(path))
+        self.set_file_name(os.path.basename(path))
         self.rebuild()
+
+    def set_file_name(self, name):
+        self.file_name = name
+        self.put(self.l_file, name)
 
     def open_crop(self):
         if self.src is None:
-            messagebox.showinfo("Rust Painter", "Сначала открой картинку.")
+            messagebox.showinfo("Rust Painter", str(Text("open_first")))
             return
         if self.job:
             return
@@ -1409,7 +1707,7 @@ class App:
     def rotate(self):
         if self.src is None or self.job:
             return
-        self.src = self.src.transpose(Image.ROTATE_270)     # на 90 градусов по часовой
+        self.src = self.src.transpose(Image.ROTATE_270)     # 90 degrees clockwise
         self.crop = None
         self.plan_key = None
         self.rebuild()
@@ -1421,38 +1719,36 @@ class App:
     def source(self):
         return self.src.crop(self.crop) if self.crop else self.src
 
-    # ---------- настройка таблички и палитры ----------
+    # ---------- sign and palette setup ----------
     def start_calibration(self):
         if not IS_WIN:
-            messagebox.showinfo("Rust Painter", "Работает только на Windows.")
+            messagebox.showinfo("Rust Painter", str(Text("windows_only")))
             return
         if self.job:
             return
         self.armed = None
         self.cal_step = 0
         self.cal_pts = []
-        text = ("Открой табличку в Rust. Наводи мышку и жми F9 по очереди:\n"
-                + "\n".join("%d) %s" % (i + 1, s) for i, s in enumerate(CAL_STEPS))
-                + "\nПосле каждой точки будет писк. F10 - отмена.")
-        self.l_cal.config(text=text)
-        self.set_status("Жду F9: " + CAL_STEPS[0], "#b35900")
+        p1, p2, p3, p4 = (Text(key) for key in CAL_STEPS)
+        self.put(self.l_cal, Text("cal_intro", p1=p1, p2=p2, p3=p3, p4=p4))
+        self.set_status(Text("cal_wait", point=p1), ORANGE)
 
     def capture_point(self):
         self.cal_pts.append(cursor_pos())
         self.cal_step += 1
         beep(700 + self.cal_step * 150, 90)
         if self.cal_step < 4:
-            self.set_status("Запомнил. Теперь: " + CAL_STEPS[self.cal_step] + " → F9", "#b35900")
+            self.set_status(Text("cal_next", point=Text(CAL_STEPS[self.cal_step])), ORANGE)
             return
         (ax, ay), (bx, by), p0, p1 = self.cal_pts
         self.cal_step = None
         canvas = (min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))
         if canvas[2] - canvas[0] < 10 or canvas[3] - canvas[1] < 10:
-            self.set_status("Табличка получилась слишком маленькой. Настрой ещё раз.", "#c00")
+            self.set_status(Text("cal_small"), RED)
             return
         self.cfg.update(canvas=list(canvas), p0=list(p0), p1=list(p1),
                         cols=max(1, self.iv(self.v_cols, 4)), rows=max(1, self.iv(self.v_rows, 16)))
-        # убираем мышку с палитры, чтобы подсветка клетки не испортила цвет
+        # move the mouse off the palette so that the cell highlight does not spoil the color
         mouse_move((canvas[0] + canvas[2]) // 2, (canvas[1] + canvas[3]) // 2)
         self.root.after(400, self.sample_palette)
 
@@ -1468,7 +1764,7 @@ class App:
         except TypeError:
             shot = ImageGrab.grab(bbox=box).convert("RGB")
         except Exception as e:
-            self.set_status("Не получилось снять экран: %s" % e, "#c00")
+            self.set_status(Text("cal_shot_failed", error=e), RED)
             return
         pal = []
         for x, y in cells:
@@ -1490,17 +1786,15 @@ class App:
         self.draw_palette()
         spread = max(max(c) for c in pal) - min(min(c) for c in pal)
         if spread < 40:
-            self.l_cal.config(text="Цвета палитры почти одинаковые - похоже, снимок экрана не удался. "
-                                   "Переключи Rust в режим «окно без рамки» и настрой заново.")
-            self.set_status("Проверь палитру!", "#c00")
+            self.put(self.l_cal, Text("cal_flat"))
+            self.set_status(Text("cal_check"), RED)
         else:
-            self.l_cal.config(text="Готово! Сверху - цвета, которые программа увидела в палитре. "
-                                   "Если они похожи на палитру в игре - всё правильно.")
-            self.set_status("Табличка и палитра настроены.")
+            self.put(self.l_cal, Text("cal_done"))
+            self.set_status(Text("cal_ready"))
         beep(1200, 80)
         beep(1500, 120)
-        if self.resume_pos > 0:     # табличку настроили заново посреди картины - прогресс не теряем
-            self.set_status("Настроено. Можно нажать «Продолжить», картина продолжится с того же места.")
+        if self.resume_pos > 0:     # the sign was set up again in the middle of a painting - keep the progress
+            self.set_status(Text("cal_resume"))
         else:
             self.rebuild()
 
@@ -1517,7 +1811,7 @@ class App:
             self.c_pal.create_rectangle(x, y, x + size - 1, y + size - 1,
                                         fill="#%02x%02x%02x" % tuple(c), outline="")
 
-    # ---------- пересчёт плана ----------
+    # ---------- plan calculation ----------
     def schedule_rebuild(self):
         if self._after_id:
             self.root.after_cancel(self._after_id)
@@ -1525,7 +1819,7 @@ class App:
 
     def grid_size(self):
         x0, y0, x1, y1 = self.cfg["canvas"]
-        # точка картинки меньше 2 пикселей экрана уже не получится
+        # a picture cell smaller than 2 screen pixels is not possible
         w = min(MAX_WIDTH, max(8, (x1 - x0) // 2), max(8, self.iv(self.v_width, 64)))
         h = max(1, round(w * (y1 - y0) / max(1, (x1 - x0))))
         return w, h
@@ -1535,17 +1829,17 @@ class App:
         if self.job:
             return
         self.save_settings()
-        self.l_brush.config(text=self.brush_hint())
+        self.put(self.l_brush, self.brush_hint())
         if self.src is None:
             return
         pal = self.cfg.get("palette")
         if not pal or "canvas" not in self.cfg:
             self.c_prev.delete("all")
             self.show_preview(self.source())
-            self.l_info.config(text="Это просто картинка. Настрой табличку - и тут будет видно, как она получится.")
+            self.put(self.l_info, Text("preview_raw"))
             return
         w, h = self.grid_size()
-        skip = self.v_bg.get() == BG_SKIP
+        skip = self.v_skip.get()
         big = None
         if self.v_auto.get():
             small = self.brush_size(w)
@@ -1557,17 +1851,17 @@ class App:
         key = repr((id(self.src), self.cfg["canvas"], self.crop, w, h, pal, skip, big, self.v_contain.get(), self.v_dither.get(),
                     self.iv(self.v_maxc, 0), self.v_clean.get(), self.v_lines.get()))
         if key == self.plan_key and self.ops:
-            self.show_info()        # поменялась только задержка - план и прогресс те же
+            self.show_info()        # only the delay changed - the plan and the progress stay the same
             return
         self.c_prev.delete("all")
         self.ops = []
         self.resume_pos = 0
         self.pb["value"] = 0
-        self.l_info.config(text="Считаю…")
+        self.put(self.l_info, Text("calculating"))
         self.root.update_idletasks()
         self.gw, self.gh = w, h
-        more = "  (больше тут нельзя)" if self.iv(self.v_width, 64) > w else ""
-        self.l_grid.config(text="→ сетка %d × %d точек%s" % (w, h, more))
+        limited = self.iv(self.v_width, 64) > w
+        self.put(self.l_grid, Text("grid_max" if limited else "grid", w=w, h=h))
         x0, y0, x1, y1 = self.cfg["canvas"]
         set_chunk((x1 - x0) / w)
         img = prepare_image(self.source(), w, h, self.v_contain.get())
@@ -1586,11 +1880,11 @@ class App:
         secs = estimate_steps(self.ops) * delay
         colors = sum(1 for op in self.ops if op[0] == "c")
         strokes = sum(1 for op in self.ops if op[0] == "p")
-        info = "Цветов: %d,  мазков: %d,  примерно %s." % (colors, strokes, fmt_time(secs))
-        if self.v_bg.get() == BG_SKIP and self.bg >= 0:
-            info += "\nФон не рисую - сначала закрась табличку цветом №%d (строка %d, столбец %d)." % (
-                self.bg + 1, self.bg // self.cfg["cols"] + 1, self.bg % self.cfg["cols"] + 1)
-        self.l_info.config(text=info)
+        info = Text("info", colors=colors, strokes=strokes, time=fmt_time(secs))
+        if self.v_skip.get() and self.bg >= 0:
+            info = Text("info_skip_bg", info=info, number=self.bg + 1,
+                        row=self.bg // self.cfg["cols"] + 1, col=self.bg % self.cfg["cols"] + 1)
+        self.put(self.l_info, info)
 
     def show_preview(self, im, nearest=False):
         k = min(440 / im.width, 250 / im.height)
@@ -1599,35 +1893,33 @@ class App:
         self._tkimg = ImageTk.PhotoImage(im)
         self.c_prev.create_image(220, 125, image=self._tkimg)
 
-    # ---------- запуск рисования ----------
+    # ---------- starting to paint ----------
     def arm(self, mode):
         if self.job:
             return
         if not IS_WIN:
-            messagebox.showinfo("Rust Painter", "Работает только на Windows.")
+            messagebox.showinfo("Rust Painter", str(Text("windows_only")))
             return
         if not self.cfg.get("palette"):
-            messagebox.showinfo("Rust Painter", "Сначала настрой табличку и палитру (шаг 2).")
+            messagebox.showinfo("Rust Painter", str(Text("setup_first")))
             return
         if mode == "paint":
-            self.rebuild()      # вдруг табличку настроили заново
+            self.rebuild()      # the sign may have been set up again
         if mode in ("paint", "resume") and not self.ops:
-            messagebox.showinfo("Rust Painter", "Сначала открой картинку.")
+            messagebox.showinfo("Rust Painter", str(Text("open_first")))
             return
         if mode == "resume" and self.resume_pos <= 0:
             mode = "paint"
         self.cal_step = None
         self.armed = mode
         if mode == "test":
-            self.set_status("Переключись в Rust, выбери в игре любой цвет и нажми F9. "
-                            "Нарисую ряд точек и линию в левом верхнем углу.", "#b35900")
+            self.set_status(Text("arm_test"), ORANGE)
         else:
-            self.set_status("Переключись в Rust (табличка открыта) и нажми F9 - начну. "
-                            "Пауза - F8 или дёрни мышку, стоп - F10.", "#b35900")
+            self.set_status(Text("arm_paint"), ORANGE)
 
     def can_measure(self):
-        """Пробный квадрат ставим, только если картина его потом закрасит."""
-        if not self.v_auto.get() or self.v_bg.get() == BG_SKIP:
+        """The test square is placed only if the painting will cover it later."""
+        if not self.v_auto.get() or self.v_skip.get():
             return False
         w, h = self.gw, self.gh
         r = int(w * 0.17) + 2
@@ -1645,8 +1937,7 @@ class App:
             if bigger:
                 self.size_ok = list(self.cfg["canvas"])
                 beep(400, 300)
-                self.set_status("Похоже, табличка на экране больше, чем отмечено. Нажми «Настроить (кнопкой F9)» "
-                                "и отметь её заново. Если так и задумано - нажми F9 ещё раз.", "#c00")
+                self.set_status(Text("sign_bigger"), RED)
                 return
         self.armed = None
         delay = max(5, self.iv(self.v_delay, 25)) / 1000
@@ -1666,7 +1957,7 @@ class App:
                 self.stop_event.clear()
                 self.job = PaintJob([], 0, self.cfg, self.gw, self.gh, delay, self.stop_event,
                                     is_test=True, brush=PROBE_SIZE, measure=True)
-                self.set_status("Измеряю холст… (F8 - пауза, F10 - стоп)", "#0b57d0")
+                self.set_status(Text("st_measuring"), BLUE)
                 self.job.start()
                 return
             job = PaintJob(self.ops, start, self.cfg, self.gw, self.gh, delay, self.stop_event,
@@ -1675,29 +1966,29 @@ class App:
         self.job = job
         if not job.is_test:
             self.save_progress(job.pos)
-        self.set_status(("Настраиваю кисть…" if brush else "Рисую…") + " (F8 - пауза, F10 - стоп)", "#0b57d0")
+        self.set_status(Text("st_brush" if brush else "st_painting"), BLUE)
         job.start()
 
     def start_repair(self, job):
-        """Ищет на готовой картине пропуски и запускает дорисовку. Не больше двух раз."""
+        """Looks for missed cells in the finished painting and starts a repair. Twice at most."""
         if job.shot is None or job.repair >= 2 or len(self.idx) != self.gw * self.gh:
             return False
         bad = find_missed(self.idx, self.gw, self.gh, job.shot)
         if len(bad) < max(4, len(self.idx) * 0.0005):
             return False
-        # кистью ровно в точку, чтобы не задеть соседние цвета
+        # brush of exactly one cell, so that neighboring colors stay intact
         size = round(max(1.0, 1.1 * max(16, self.iv(self.v_tex, 256)) / self.gw), 2)
         self.job = PaintJob(build_repair(self.idx, self.gw, self.gh, bad), 0, self.cfg, self.gw, self.gh,
                             job.delay, self.stop_event, is_test=True, brush=size, inspect=True,
                             repair=job.repair + 1)
-        self.job.reason_ok = "Готово! Картина нарисована, пропуски дорисованы."
+        self.job.reason_ok = Text("done_repaired")
         self.job.start()
         return True
 
     def job_finished(self):
         job = self.job
         self.job = None
-        if job.measure and job.completed:       # холст измерен - пересчитываем и рисуем
+        if job.measure and job.completed:       # canvas measured - recalculate and paint
             if job.tex:
                 self.v_tex.set(job.tex)
             self.rebuild()
@@ -1708,7 +1999,7 @@ class App:
             if job.completed and self.start_repair(job):
                 return
             if not job.completed:
-                job.reason = "Картина нарисована, дорисовку пропусков ты остановил."
+                job.reason = Text("repair_stopped")
                 job.completed = True
         if not job.is_test:
             self.resume_pos = 0 if job.completed else job.pos
@@ -1722,10 +2013,10 @@ class App:
                     return
             else:
                 self.save_progress(job.pos)
-        self.set_status(job.reason, "#1a7f37" if job.completed else "#b35900")
+        self.set_status(job.reason, GREEN if job.completed else ORANGE)
         beep(1000, 150)
 
-    # ---------- главный цикл: клавиши и прогресс ----------
+    # ---------- main loop: keys and progress ----------
     def tick(self):
         try:
             f9 = self.key_edge(VK_F9)
@@ -1743,7 +2034,7 @@ class App:
                 elif self.armed or self.cal_step is not None:
                     self.armed = None
                     self.cal_step = None
-                    self.set_status("Отменено.", "#666")
+                    self.set_status(Text("canceled"), GRAY)
             elif f9 and not self.job:
                 if self.cal_step is not None:
                     self.capture_point()
@@ -1754,16 +2045,16 @@ class App:
                 if job.finished:
                     self.job_finished()
                 elif job.paused:
-                    self.set_status("%s Дальше - F8 в Rust. Стоп - F10." % job.pause_text, "#b35900")
+                    self.set_status(Text("st_paused", reason=job.pause_text), ORANGE)
                 elif job.setting_up:
-                    self.set_status("Настраиваю кисть… (F8 - пауза, F10 - стоп)", "#0b57d0")
+                    self.set_status(Text("st_brush"), BLUE)
                 elif job.repair:
-                    self.set_status("Дорисовываю пропуски… %d%%  (F8 - пауза, F10 - стоп)" % (
-                        100 * job.cost[job.pos] / max(1, job.cost[-1])), "#0b57d0")
+                    self.set_status(Text("st_repairing", percent=int(
+                        100 * job.cost[job.pos] / max(1, job.cost[-1]))), BLUE)
                 elif not job.is_test and job.ops:
                     self.pb["value"] = 100 * job.cost[job.pos] / max(1, job.cost[-1])
-                    self.set_status("Рисую… %d%%, осталось ≈ %s  (F8 - пауза, F10 - стоп)" % (
-                        self.pb["value"], fmt_time(job.eta())), "#0b57d0")
+                    self.set_status(Text("st_progress", percent=int(self.pb["value"]),
+                                         time=fmt_time(job.eta())), BLUE)
                 if self.job and not job.is_test and time.time() - self.saved_at > 10:
                     self.save_progress(job.pos)
         finally:
@@ -1778,7 +2069,7 @@ class App:
     def on_close(self):
         self.stop_event.set()
         if self.job:
-            self.job.join(1)        # даём отпустить кнопку мыши
+            self.job.join(1)        # lets it release the mouse button
             if not self.job.is_test and not self.job.completed:
                 self.save_progress(self.job.pos)
         self.save_settings()

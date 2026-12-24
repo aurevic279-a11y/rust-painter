@@ -1,20 +1,19 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
 set PY=py
 where py >nul 2>nul || set PY=python
 %PY% --version >nul 2>nul
 if errorlevel 1 (
   echo.
-  echo Python не найден.
-  echo Скачай его с сайта python.org и при установке поставь галочку "Add Python to PATH".
-  echo Потом запусти этот файл ещё раз.
+  echo Python was not found.
+  echo Download it from python.org and tick "Add Python to PATH" in the installer.
+  echo Then run this file again.
   echo.
   pause
   exit /b
 )
 %PY% -c "import PIL" >nul 2>nul || (
-  echo Ставлю библиотеку Pillow, это один раз...
+  echo Installing the Pillow library, this happens only once...
   %PY% -m pip install pillow
 )
 %PY% RustPainter.py

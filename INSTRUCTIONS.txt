@@ -1,0 +1,60 @@
+RUST PAINTER - how to use it
+
+ONCE:
+1. Install Python from python.org (tick "Add Python to PATH" in the installer).
+2. Start the program with start.bat (double click).
+The EN / RU switch at the bottom of the window changes the language.
+
+IN THE GAME, BEFORE PAINTING:
+- Rust works best in borderless window mode (Borderless).
+- You do not need to set up the brush: after F9 the program selects the square brush and
+  sets the size, spacing 0.14 and opacity 1.00. Untick "Set up the brush in Rust for me"
+  to turn this off.
+- Gaps between strokes - enter your own "Brush size", slightly bigger than the calculated
+  one; details are smeared - slightly smaller. 0 = the program calculates it.
+- You do not need to fill in "Canvas": before painting the program puts one test square in
+  the middle, measures it and chooses the brush. The painting covers the square later.
+
+STEPS:
+1. "Open picture...". With "Crop..." you can select only the part you need with the mouse
+   (the frame keeps the shape of the sign). "Rotate" turns the picture by 90 degrees.
+2. "Set up": open the sign in Rust, point the mouse and press F9 at each place in turn:
+   top left corner of the painting area -> bottom right corner ->
+   center of the first palette cell -> center of the last palette cell.
+   ANOTHER SIGN OR ANOTHER SIZE ON THE SCREEN - set it up again, otherwise the painting
+   will not fill the whole sign.
+   (Palette: 4 columns, 16 rows - if your game is different, change it BEFORE the setup.)
+3. Choose the width in dots. For a first try use 48-64: fast, about a minute.
+   More = more detail, but slower.
+4. "Paint" -> switch to Rust -> F9.
+
+PAUSE: F8 or jerk the mouse. To continue press F8 again (the sign must be open).
+STOP: F10. Then "Resume" -> F9 in Rust.
+Progress is saved: you can save the sign, close the game and the program, and later open
+the same sign and press "Resume". If the sign has moved on the screen, do the "Set up"
+again first, the progress is not lost.
+
+CHECK AT THE END: when the painting is finished, the program looks at it and repaints missed
+dots (up to two times). Do not close the sign until it says "Done". To skip this press F10.
+
+WHY IT PAINTS FAST:
+- The background (the most used color) is filled in ONE snake-like motion without releasing
+  the mouse button.
+- The other colors are painted in long strokes. A stroke may cross places that will be
+  repainted later anyway, so there are hardly any single dots and finished parts stay intact.
+- The program chooses whether to paint by rows or by columns, and the order of the colors.
+
+SETTINGS FOR SPEED:
+- "Background: do not paint" - if the sign is already filled with the background color
+  (the program shows the number of the color).
+- "Max. colors" - for example 8: faster, but the picture is simpler.
+- "Remove single dots" - a bit faster, but small details (eyes in a face) may disappear.
+- Smooth colors (dithering) - nicer for photos, but takes almost 1.5 times as long.
+
+IF SOMETHING GOES WRONG:
+- Dots go missing - raise the delay (30-40 ms).
+- Strokes have gaps or lines break - raise the delay; if that does not help, untick
+  "Paint in strokes".
+- Extra lines appear between strokes - the game keeps painting while the mouse moves without
+  the button: please report it.
+The setup of the sign is remembered until next time.
