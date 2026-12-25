@@ -68,8 +68,6 @@ The program moves the mouse, presses keys and looks at the screen. It does not t
 
 This is an unofficial project and is not affiliated with Facepunch Studios.
 
-Built with the help of Claude Code.
-
 ## License
 
 [MIT](LICENSE)

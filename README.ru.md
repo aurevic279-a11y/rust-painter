@@ -44,8 +44,6 @@
 
 Проект неофициальный и не связан с Facepunch Studios.
 
-Сделано с помощью Claude Code.
-
 ## Лицензия
 
 [MIT](LICENSE)
